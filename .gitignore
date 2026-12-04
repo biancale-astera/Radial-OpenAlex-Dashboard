@@ -1,0 +1,11 @@
+# Backups and editor/OS files
+*.bak
+.DS_Store
+.vscode/
+.idea/
+
+# Local tooling
+.claude/
+
+# Keep a local copy of config.js with real keys out of the repository, if you create one
+config.local.js
