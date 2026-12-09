@@ -1,0 +1,191 @@
+{
+  "_readme": [
+    "Defines which OpenAlex works belong to each Radial-funded program.",
+    "Edit this file, then run: python3 scripts/refresh_works.py",
+    "That rewrites works.js (read by the dashboard) and works.csv (a list to review by eye).",
+    "",
+    "A work joins a program when it matches ANY of the program's rules, or its DOI is listed under 'dois'.",
+    "Each rule is an OpenAlex works filter (https://docs.openalex.org/api-entities/works/filter-works).",
+    "{authors} expands to every OpenAlex author ID listed under the program's 'authors'.",
+    "'since' drops anything published before that date. 'exclude' removes specific works by OpenAlex ID."
+  ],
+
+  "contact_email": "",
+
+  "self_institutions": {
+    "Radial": "I4405266033",
+    "Astera Institute": "I4405253663"
+  },
+
+  "programs": [
+    {
+      "key": "prism",
+      "name": "Prism",
+      "color": "#6D28D9",
+      "since": "2025-06-01",
+      "notes": "Formerly DiffUSE (started June 2025). Full-time Prism staff at Astera plus the funded teams at UCSF, Cornell, MIT, LBNL and LANL. Counted only when the work carries a Radial or Astera affiliation, because the collaborating labs also publish work Radial does not fund.",
+      "rules": [
+        {
+          "label": "Radial or Astera affiliation + Prism team author",
+          "filter": "authorships.institutions.lineage:I4405266033|I4405253663,authorships.author.id:{authors}"
+        }
+      ],
+      "dois": [
+        "10.82153/jkxj-tw08",
+        "10.82153/2me0-hd96",
+        "10.82153/pff0-ck46",
+        "10.64898/2026.08.26.747373",
+        "10.82153/hrpy-t681"
+      ],
+      "exclude": {
+        "W7125977187": "Condensed-matter physics preprint by Marcus Collins with an Astera affiliation; not Prism work"
+      },
+      "authors": {
+        "Stephanie Wankowicz": ["A5046728827"],
+        "Marcus Collins": ["A5037775575", "A5138120766"],
+        "Andy Burnim": ["A5033474666", "A5116886311"],
+        "Domarin Khago": ["A5034148696"],
+        "Clay Richard": ["A5034531526", "A5161368072"],
+        "Allan Ferrari": ["A5074602740"],
+        "Doris Mai": ["A5025620618", "A5016063595"],
+        "Feng Yu": ["A5059612876", "A5126408205"],
+        "Suyi Chen": ["A5006905374"],
+        "Michael Anzuoni": ["A5014213792"],
+        "Vratin Srivastava": ["A5148196364"],
+        "Justin Biel": ["A5007217949"],
+        "Artem Kushner": ["A5090351404"],
+        "Michael Wall": ["A5114374642"],
+        "Evan Kiefl": ["A5011932868", "A5124423497"],
+        "Spencer Passmore": ["A5113211852"],
+        "Nozomi Ando": ["A5019528030"],
+        "Neti Bhatt": ["A5026914054"],
+        "Steve Meisburger": ["A5025675621"],
+        "Stephen Thornton": ["A5033871863"],
+        "Xiaokun Pei": ["A5030521989"],
+        "Katie Lu": ["A5158633526", "A5111892030"],
+        "Joey Davis": ["A5050016096", "A5112892859"],
+        "Bertina Telusma": ["A5106384018"],
+        "Mira May": ["A5044400585"],
+        "James Fraser": ["A5051355898", "A5138196721", "A5136623776", "A5146836378", "A5138122940"],
+        "Artem Lyubimov": ["A5000088899"],
+        "James Holton": ["A5032675456"],
+        "Violla Bassim": ["A5104430421"],
+        "Mehagan Hopkins": ["A5126577403"],
+        "Arrien Symon Rauh": ["A5111005065"],
+        "Kara Zielinski": ["A5004829938", "A5136057094"],
+        "Connor (Ziyue) Zou": ["A5159055734"],
+        "Karson Chrispens": ["A5093729507", "A5137489159"],
+        "Gean Hu": ["A5109195300", "A5133164926"]
+      }
+    },
+    {
+      "key": "openadmet",
+      "name": "OpenADMET",
+      "color": "#0F766E",
+      "since": "2025-01-01",
+      "notes": "Public-private partnership run through the Open Molecular Software Foundation with Octant, UCSF and MSKCC. Counted when the work names OpenADMET as an affiliation, or mentions OpenADMET in its title or abstract and comes from the OpenADMET team. Papers by outside groups that only use OpenADMET data are left out. The start date is a placeholder: set 'since' to the date Radial's funding began.",
+      "rules": [
+        {
+          "label": "OpenADMET named as an author affiliation",
+          "filter": "raw_affiliation_strings.search:openadmet"
+        },
+        {
+          "label": "Mentions OpenADMET + Open Molecular Software Foundation affiliation",
+          "filter": "title_and_abstract.search:openadmet,raw_affiliation_strings.search:\"open molecular software foundation\""
+        },
+        {
+          "label": "Mentions OpenADMET + Octant affiliation",
+          "filter": "title_and_abstract.search:openadmet,raw_affiliation_strings.search:octant"
+        },
+        {
+          "label": "Mentions OpenADMET + OpenADMET team author",
+          "filter": "title_and_abstract.search:openadmet,authorships.author.id:{authors}"
+        }
+      ],
+      "dois": [],
+      "exclude": {},
+      "authors": {
+        "Pat Walters": ["A5077218712", "A5160019854"],
+        "Hugo MacDermott-Opeskin": ["A5039705195"],
+        "Maria Castellanos": ["A5088256623"],
+        "Jonathan Swain": ["A5048201179"],
+        "Sean Colby": ["A5085367465", "A5138254655"],
+        "Devany West": ["A5125746575", "A5017215305"],
+        "Cynthia Xu": ["A5143488820"],
+        "Kate Huddleston": ["A5136158939"],
+        "Sri Kosuri": ["A5010815697"],
+        "Naomi Handly": ["A5021720821", "A5120797573"],
+        "Scott Simpkins": ["A5007245234", "A5150328982"],
+        "Robert Warneford-Thomson": ["A5038727934"],
+        "Steven Edgar": ["A5055070539"],
+        "John Chodera": ["A5083925073"],
+        "James Fraser": ["A5051355898"]
+      }
+    },
+    {
+      "key": "deliverome",
+      "name": "The Deliverome Project",
+      "color": "#C2410C",
+      "since": "2026-05-01",
+      "notes": "Focused research organization seeded by Radial in May 2026. Counted when the work names Deliverome as an affiliation or in its title or abstract.",
+      "rules": [
+        {
+          "label": "Deliverome named as an author affiliation",
+          "filter": "raw_affiliation_strings.search:deliverome"
+        },
+        {
+          "label": "Deliverome in the title or abstract",
+          "filter": "title_and_abstract.search:deliverome"
+        }
+      ],
+      "dois": [],
+      "exclude": {},
+      "authors": {}
+    },
+    {
+      "key": "residency",
+      "name": "Residency (Polytope Bio)",
+      "color": "#1D4ED8",
+      "since": "2025-06-01",
+      "notes": "Radial residents. Currently Chris Graves's team, Polytope Bio. No OpenAlex author records could be matched to the team yet, so this relies on the Polytope affiliation until IDs are added under 'authors'.",
+      "rules": [
+        {
+          "label": "Polytope named as an author affiliation",
+          "filter": "raw_affiliation_strings.search:\"polytope bio\""
+        },
+        {
+          "label": "Radial or Astera affiliation + resident team author",
+          "filter": "authorships.institutions.lineage:I4405266033|I4405253663,authorships.author.id:{authors}"
+        }
+      ],
+      "dois": [],
+      "exclude": {},
+      "authors": {
+        "Amanda Reider Apel": ["A5042340460", "A5135574327"],
+        "Kathryn Abboud": ["A5120859106"]
+      }
+    }
+  ],
+
+  "watchlist": {
+    "_readme": "Works that look Radial-affiliated but matched no program. They are listed in works.csv as 'unassigned' so new outputs are not missed. 'ignore_authors' hides a different organization that OpenAlex also files under the name Radial (a psychiatry clinic in New York).",
+    "since": "2025-06-01",
+    "filters": [
+      "authorships.institutions.lineage:I4405266033",
+      "authorships.institutions.lineage:I4405253663,raw_affiliation_strings.search:radial"
+    ],
+    "ignore_authors": {
+      "Owen Muir": ["A5110577014", "A5016829878"],
+      "Carlene MacMillan": ["A5075912990"],
+      "Amna Aslam": ["A5135162604", "A5136318422"],
+      "Muhammad Faisal Khan": ["A5136439782"],
+      "Angelique Lucien": ["A5136357708", "A5136362875"],
+      "Aleah Goodman": ["A5136419523"],
+      "M Asad Khan": ["A5139447151"],
+      "Lyndon Johnson Lopes de Oliveira Junior": ["A5157929150"]
+    },
+    "ignore_works": {
+      "W4414481908": "Same clinic; the author has no OpenAlex author ID to ignore"
+    }
+  }
+}

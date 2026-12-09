@@ -86,7 +86,8 @@
     .neutral { color: #64748b; }
   </style>
   
-  <!-- All site settings live in config.js -->
+  <!-- Optional work lists (see README, "Members defined by work lists"), then all site settings -->
+  <script src="works.js"></script>
   <script src="config.js"></script>
   <script>
     // Optional Google Analytics, only when a measurement ID is set in config.js
@@ -137,6 +138,8 @@
             </div>
           </div>
         </div>
+        <!-- Shown only for members defined by work lists: how the selected member is defined -->
+        <div id="worksetNote" class="small text-muted mt-2 d-none"></div>
       </div>
     </div>
       
@@ -956,7 +959,24 @@
         ...Object.fromEntries(INSTITUTIONS.map(i => [i.name, { id: i.id, color: i.color || "#1f5fbf" }]))
       };
 
-      const ALLOWED_TYPES = "types/article|types/book-chapter|types/book|types/review|types/report|types/editorial";
+      // Optional work lists from works.js: a member whose id matches a key here is defined by
+      // a list of OpenAlex work IDs instead of an institution ID (see "Work-set members" below).
+      const WORKSET_DATA = window.DASHBOARD_WORKSETS || {};
+      const WORKSETS = Object.create(null); // lower-cased key -> array of work IDs
+      (WORKSET_DATA.programs || []).forEach(p => { WORKSETS[String(p.key).toLowerCase()] = (p.works || []).map(String); });
+      const isWorksetKey = (k) => String(k).toLowerCase() in WORKSETS;
+      // Institutions that are the group itself (left out of the collaborating-partner views)
+      const SELF_INSTITUTIONS = (CONFIG.selfInstitutions || WORKSET_DATA.selfInstitutions || []).map(String);
+
+      // What one member is called in messages: "institution", "program", ...
+      const NOUN = CONFIG.memberNoun || "institution";
+      const A_NOUN = `${/^[aeiou]/i.test(NOUN) ? "an" : "a"} ${NOUN}`;
+
+      // OpenAlex work types included in every query
+      const WORK_TYPES = Array.isArray(CONFIG.workTypes) && CONFIG.workTypes.length
+        ? CONFIG.workTypes.map(String)
+        : ["article", "book-chapter", "book", "review", "report", "editorial"];
+      const ALLOWED_TYPES = WORK_TYPES.map(t => `types/${t}`).join("|");
 
       let instId = INST_MAP[ALL_LABEL].id;
       let peerInstId = "";
@@ -1182,7 +1202,7 @@
        * GET an OpenAlex URL through the throttled queue. Returns parsed JSON, or null on failure.
        * Pass { cache: false } for one-off requests (e.g. range-split sums) so they don't fill memory.
        */
-      const fetchJson = async (u, { cache = true } = {}) => {
+      const fetchJsonRaw = async (u, { cache = true } = {}) => {
         // Normalize + append mailto (and key) once so cache keys match exactly
         let fullUrl = u;
         if (MAILTO) fullUrl += `${u.includes('?') ? '&' : '?'}mailto=${encodeURIComponent(MAILTO)}`;
@@ -1211,6 +1231,123 @@
         if (cache) apiCache.set(fullUrl, entry);
         return entry.p;
       };
+
+      // ---------------------------
+      // Work-set members
+      // ---------------------------
+      // A member whose id is a work-set key (works.js) is written into filters exactly like an
+      // institution: authorships.institutions.lineage:<key>. Before a request is sent, those
+      // clauses are swapped for the member's OpenAlex work IDs. Keys joined with "|" are a
+      // union (the "All ..." option); two clauses are an intersection (works two members share).
+      const WORKSET_CHUNK = 100; // OpenAlex accepts at most 100 "|" values in one filter
+      const WORKSET_CLAUSE = /(^|,)authorships\.institutions\.lineage:([^,]+)/g;
+
+      // Returns null when the filter names no work set, else { rest, ids }
+      function splitWorksetFilter(filter) {
+        let ids = null;
+        const rest = String(filter || "").replace(WORKSET_CLAUSE, (clause, lead, value) => {
+          const keys = value.split("|");
+          if (!keys.every(isWorksetKey)) return clause; // a real institution ID: leave it alone
+          const union = new Set(keys.flatMap(k => WORKSETS[k.toLowerCase()]));
+          ids = ids === null ? union : new Set([...ids].filter(id => union.has(id)));
+          return "";
+        });
+        if (ids === null) return null;
+        return { rest: rest.replace(/^,+/, ""), ids: [...ids] };
+      }
+
+      /** Same contract as fetchJsonRaw, with work-set clauses resolved first. */
+      const fetchJson = async (u, opts = {}) => {
+        if (!String(u).startsWith("https://api.openalex.org/works?")) return fetchJsonRaw(u, opts);
+        const url = new URL(u);
+        const split = splitWorksetFilter(url.searchParams.get("filter"));
+        if (!split) return fetchJsonRaw(u, opts);
+        if (!split.ids.length) return { meta: { count: 0 }, results: [], group_by: [] }; // empty set: nothing to ask
+
+        const urlFor = (ids, extra = {}) => {
+          const x = new URL(url);
+          x.searchParams.set("filter", `openalex:${ids.join("|")}${split.rest ? "," + split.rest : ""}`);
+          Object.entries(extra).forEach(([k, v]) => { if (v === null) x.searchParams.delete(k); else x.searchParams.set(k, v); });
+          return x.toString();
+        };
+        const parts = [];
+        for (let i = 0; i < split.ids.length; i += WORKSET_CHUNK) parts.push(split.ids.slice(i, i + WORKSET_CHUNK));
+        if (parts.length === 1) return fetchJsonRaw(urlFor(parts[0]), opts);
+        return fetchWorksetParts(url, parts, urlFor, opts);
+      };
+
+      // More than 100 works: ask about each slice of IDs and combine the answers.
+      // The slices never overlap, so counts add up exactly.
+      async function fetchWorksetParts(url, parts, urlFor, opts) {
+        const param = (a, b) => url.searchParams.get(a) ?? url.searchParams.get(b);
+        const groupBy = param("group_by", "group-by");
+        const perPageParam = param("per-page", "per_page");
+        const perPage = Number(perPageParam) || 25;
+        const page = Number(url.searchParams.get("page")) || 1;
+
+        if (groupBy) {
+          const answers = await Promise.all(parts.map(ids => fetchJsonRaw(urlFor(ids, { "per-page": 200, page: null }), opts)));
+          if (answers.some(a => !a)) return null;
+          const merged = new Map();
+          let count = 0;
+          answers.forEach(a => {
+            count += a.meta?.count || 0;
+            (a.group_by || []).forEach(g => {
+              const cur = merged.get(g.key);
+              if (cur) cur.count += g.count; else merged.set(g.key, { ...g });
+            });
+          });
+          const groups = [...merged.values()].sort((a, b) => b.count - a.count).slice(0, perPageParam ? Math.min(200, perPage) : 200);
+          return { meta: { count, groups_count: groups.length }, results: [], group_by: groups };
+        }
+
+        // Lists: a slice holds at most 100 works, so one page of 100 returns all of it.
+        // A plain count (per-page=1, unsorted) only needs each slice's total.
+        const [sortField, sortDir] = (url.searchParams.get("sort") || "").split(":");
+        const select = url.searchParams.get("select");
+        const needAll = Boolean(sortField) || perPage > 1 || page > 1;
+        const extra = { "per-page": needAll ? WORKSET_CHUNK : perPage, page: null };
+        if (select && sortField && !select.split(",").includes(sortField)) extra.select = `${select},${sortField}`;
+        const answers = await Promise.all(parts.map(ids => fetchJsonRaw(urlFor(ids, extra), opts)));
+        if (answers.some(a => !a)) return null;
+
+        const results = answers.flatMap(a => a.results || []);
+        if (sortField) {
+          const dir = sortDir === "asc" ? 1 : -1;
+          results.sort((a, b) => {
+            const x = a[sortField] ?? "", y = b[sortField] ?? "";
+            return (x > y ? 1 : x < y ? -1 : 0) * dir;
+          });
+        }
+        const count = answers.reduce((n, a) => n + (a.meta?.count || 0), 0);
+        return { meta: { count, page, per_page: perPage }, results: results.slice((page - 1) * perPage, page * perPage), group_by: [] };
+      }
+
+      // Links to openalex.org carry the same filters, so work-set clauses are translated there
+      // too. A link cannot hold more than 100 IDs; larger sets open their first 100 works.
+      function resolveOpenAlexLink(href) {
+        if (!String(href).startsWith("https://openalex.org/works?")) return href;
+        try {
+          const split = splitWorksetFilter(new URL(href).searchParams.get("filter"));
+          if (!split) return href;
+          const ids = split.ids.slice(0, WORKSET_CHUNK);
+          const filter = `ids.openalex:${ids.join("|") || "W0"}${split.rest ? "," + split.rest : ""}`;
+          return `https://openalex.org/works?filter=${encodeURIComponent(filter)}`;
+        } catch (e) {
+          return href;
+        }
+      }
+      if (Object.keys(WORKSETS).length) {
+        const nativeOpen = window.open.bind(window);
+        window.open = (href, ...rest) => nativeOpen(resolveOpenAlexLink(href), ...rest);
+        // Rewrite a link just before it can be used (hover, keyboard focus, touch)
+        ["mouseover", "focusin", "touchstart"].forEach(type => document.addEventListener(type, (e) => {
+          const a = e.target?.closest?.('a[href^="https://openalex.org/works?"]');
+          if (!a) return;
+          const fixed = resolveOpenAlexLink(a.href);
+          if (fixed !== a.href) a.href = fixed;
+        }, true));
+      }
 
       function showApiErrorBanner() {
         const el = document.getElementById("apiErrorBanner");
@@ -1415,7 +1552,23 @@
         const statusEl = document.getElementById("collabOppsStatus");
 
         if (tableEl) tableEl.innerHTML = "";
-        if (statusEl) statusEl.textContent = "Select an institution, then click “Find Opportunities”.";
+        if (statusEl) statusEl.textContent = `Select ${A_NOUN}, then click “Find Opportunities”.`;
+
+        // For work-set members, say how the selection is defined
+        const noteEl = document.getElementById("worksetNote");
+        const keys = String(instId).split("|");
+        if (noteEl && keys.every(isWorksetKey)) {
+          const progs = (WORKSET_DATA.programs || []).filter(p => keys.some(k => k.toLowerCase() === String(p.key).toLowerCase()));
+          const total = new Set(progs.flatMap(p => p.works || [])).size;
+          const about = progs.length === 1 ? (progs[0].notes || "") : `${progs.map(p => `${p.name} (${(p.works || []).length})`).join(" · ")}.`;
+          noteEl.textContent = `${nfmt(total)} works in the curated list, refreshed ${WORKSET_DATA.generated || "—"}. ${about} `;
+          const link = document.createElement("a");
+          link.href = "works.csv"; link.textContent = "Download the list";
+          noteEl.appendChild(link);
+          noteEl.classList.remove("d-none");
+        } else if (noteEl) {
+          noteEl.classList.add("d-none");
+        }
 
         await refreshAll();
       }
@@ -1572,6 +1725,10 @@
         const width = container.node().clientWidth;
         const height = 500;
 
+        if (!data || !Array.isArray(data.children) || !data.children.length) {
+          container.append("div").attr("class", "p-3 small text-muted").text("No works match the current selection.");
+          return;
+        }
         const root = d3.hierarchy(data).sum(d => d.value).sort((a, b) => b.value - a.value);
         d3.treemap().size([width, height]).padding(2)(root);
         const color = d3.scaleOrdinal(d3.schemeSet3);
@@ -2941,7 +3098,7 @@ async function calcPublisherModalAPC() {
       const tableEl  = document.getElementById("collabOppsTable");
       if (!statusEl || !tableEl) return;
 
-      statusEl.textContent = msg || "Select an institution, then click “Find Opportunities”.";
+      statusEl.textContent = msg || `Select ${A_NOUN}, then click “Find Opportunities”.`;
       tableEl.innerHTML = "";
     }
 
@@ -2955,7 +3112,7 @@ async function calcPublisherModalAPC() {
 
         // Guard: requires a single institution
         if (!instId || String(instId).includes("|")) {
-          statusEl.textContent = `Select a single institution (not “${ALL_LABEL}”) to find opportunities.`;
+          statusEl.textContent = `Select a single ${NOUN} (not “${ALL_LABEL}”) to find opportunities.`;
           tableEl.innerHTML = "";
           return;
         }
@@ -3240,7 +3397,7 @@ async function calcPublisherModalAPC() {
         container.selectAll("*").remove();
         container.append("div")
           .attr("class", "alert alert-info border-0 shadow-sm")
-          .html('Select an institution to view the collaboration matrix.');
+          .text(`Select ${A_NOUN} to view the collaboration matrix.`);
         return;
       }
 
@@ -3417,13 +3574,16 @@ async function calcPublisherModalAPC() {
       async function loadPartnerGroups() {
         const gen = refreshGen;
         const f = buildFilter(instId, { includeOAStatusFilter: true });
-        const ids = String(instId).split("|");
+        // Work-set members have no institution ID of their own; the group's own institutions
+        // (selfInstitutions) are left out of the partner views instead.
+        const ids = String(instId).split("|").every(isWorksetKey) ? SELF_INSTITUTIONS : String(instId).split("|");
+        const none = Promise.resolve({ results: [] });
         const [data, own, children] = await Promise.all([
           fetchJson(`https://api.openalex.org/works?filter=${encodeURIComponent(f)}&group_by=authorships.institutions.lineage`),
           // Parent systems (e.g. a state university system) share every work, so exclude them too
-          fetchJson(`https://api.openalex.org/institutions?filter=openalex_id:${ids.join("|")}&select=id,lineage&per-page=50`),
+          ids.length ? fetchJson(`https://api.openalex.org/institutions?filter=openalex_id:${ids.join("|")}&select=id,lineage&per-page=50`) : none,
           // So are the institution's own units (its hospital, cancer center, …)
-          fetchJson(`https://api.openalex.org/institutions?filter=lineage:${ids.join("|")}&select=id&per-page=200`)
+          ids.length ? fetchJson(`https://api.openalex.org/institutions?filter=lineage:${ids.join("|")}&select=id&per-page=200`) : none
         ]);
         if (gen !== refreshGen) return;
         const ownIds = new Set(ids);
@@ -3588,8 +3748,11 @@ async function calcPublisherModalAPC() {
           document.getElementById("sdgImageCard").classList.remove("d-none");
         }
         if (!INSTITUTIONS.length) {
-          document.getElementById("instLabel").textContent = "No institutions configured — edit config.js";
+          document.getElementById("instLabel").textContent = `No ${NOUN}s configured — edit config.js`;
         }
+        document.getElementById("collabOppsStatus").textContent = `Select ${A_NOUN}, then click “Find Opportunities”.`;
+        const sdgHint = document.querySelector("#sdgTableBody td");
+        if (sdgHint) sdgHint.textContent = `Select ${A_NOUN} to view SDG counts.`;
         if (!MAILTO) console.warn("Set contactEmail in config.js so OpenAlex can reach you about heavy usage.");
       }
 
@@ -3602,6 +3765,13 @@ async function calcPublisherModalAPC() {
         Object.keys(INST_MAP).forEach(n => {
           sel.appendChild(new Option(n, n));
           if (n !== ALL_LABEL) peerSel.appendChild(new Option(`Benchmark: ${n}`, n));
+        });
+
+        // Type filter options follow the configured work types
+        const typeSel = document.getElementById("typeFilter");
+        typeSel.length = 1; // keep "All Types"
+        WORK_TYPES.slice().sort().forEach(t => {
+          typeSel.appendChild(new Option(t.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase()), t));
         });
 
         const startSel = document.getElementById("yearStart"), endSel = document.getElementById("yearEnd");

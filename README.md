@@ -2,11 +2,12 @@
 
 A single-page dashboard for exploring the research output of a group of institutions (a conference, consortium, or university system) using open data from [OpenAlex](https://openalex.org). It runs entirely in the browser and needs no database, server-side code or build step.
 
-It comes configured for the 16 Southeastern Conference (SEC) universities. Point it at your own institutions by editing `config.js`.
+This copy is configured for **Radial**, the life-science division of the Astera Institute, and shows the research outputs of each Radial-funded program (Prism, OpenADMET, The Deliverome Project, Residency). It is a fork of [brawlins4/OpenAlex-Dashboard](https://github.com/brawlins4/OpenAlex-Dashboard), which ships configured for the 16 Southeastern Conference universities. The fork adds one feature: a member of the group can be a curated list of works instead of an OpenAlex institution. See [Radial setup](#radial-setup-programs-as-work-lists).
 
 **Contents**
 
 - [Features](#features)
+- [Radial setup: programs as work lists](#radial-setup-programs-as-work-lists)
 - [Quick start](#quick-start)
 - [Project files](#project-files)
 - [Configuration](#configuration)
@@ -29,10 +30,86 @@ It comes configured for the 16 Southeastern Conference (SEC) universities. Point
 
 Counts and tables link through to the matching works on OpenAlex.
 
+## Radial setup: programs as work lists
+
+### Why work lists
+
+OpenAlex has no reliable way to ask for "everything Radial funded":
+
+- Neither Astera nor Radial has an OpenAlex funder record, and funding acknowledgements are rarely captured.
+- Radial's institution record (`I4405266033`) also contains papers from an unrelated psychiatry clinic with the same name.
+- Most funded teams publish under their home institutions (UCSF, Cornell, OMSF, Octant and others), and those institutions publish far more than the funded work.
+- OpenAlex often splits one person across several author records, or merges two people into one.
+
+So each program is defined by an explicit list of OpenAlex work IDs. A script builds the lists from rules that anyone can read and correct, and the dashboard reads the lists.
+
+### The files
+
+| File | Role |
+| --- | --- |
+| `programs.json` | The definitions: one entry per program with its rules, team author IDs, logged DOIs and exclusions. Edit this file |
+| `scripts/refresh_works.py` | Runs the rules against OpenAlex and writes the two files below. Python 3, no packages to install |
+| `works.js` | Generated. The work IDs per program, loaded by `index.html` before `config.js` |
+| `works.csv` | Generated. One row per work with the rule that matched it, plus excluded, duplicate and unassigned works. Use it to review the lists |
+
+### How a program is defined
+
+Each program in `programs.json` has:
+
+| Key | Meaning |
+| --- | --- |
+| `key`, `name`, `color` | Identifier, display name and badge color. The key must not look like an OpenAlex ID |
+| `since` | Earliest publication date counted, normally the start of Radial funding |
+| `notes` | One or two sentences shown under the dropdown when the program is selected |
+| `rules` | OpenAlex filters. A work that matches any rule is included. `{authors}` expands to the program's author IDs |
+| `authors` | Team members and their OpenAlex author IDs. Several IDs per person are normal |
+| `dois` | Outputs added by hand, for example from an internal output log |
+| `exclude` | Work IDs to leave out, each with a reason |
+
+Current definitions:
+
+| Program | Included when |
+| --- | --- |
+| Prism | A Prism team member is an author **and** the work carries a Radial or Astera affiliation, or the DOI is logged in `dois` |
+| OpenADMET | An author affiliation names OpenADMET, or the title or abstract names OpenADMET and the work comes from OMSF, Octant or a listed team member |
+| The Deliverome Project | An affiliation, title or abstract names Deliverome |
+| Residency (Polytope Bio) | An affiliation names Polytope Bio, or a resident is an author with a Radial or Astera affiliation |
+
+Preprint servers and Zenodo register each version as a separate work. The script keeps the newest record per title and type and lists the others in `works.csv` as `duplicate version`.
+
+### Refreshing the lists
+
+```bash
+python3 scripts/refresh_works.py
+```
+
+The script prints what was added or removed per program and rewrites `works.js` and `works.csv`. Use `--check` to see the changes without writing. Commit both generated files. A run uses about a dozen OpenAlex requests. Set `OPENALEX_MAILTO` or `OPENALEX_API_KEY` in the environment if you want them sent.
+
+The `watchlist` block in `programs.json` catches outputs the rules miss. It lists works that carry a Radial affiliation but belong to no program as `unassigned` in `works.csv`. For each one, either add its DOI or an author to a program, or add it to `ignore_works` with a reason.
+
+### Common edits
+
+- **Add a missing output:** add its DOI to the program's `dois` and run the script. If the script reports the DOI as missing, OpenAlex has not indexed it yet.
+- **Remove a wrong match:** add the work ID to `exclude` with a reason.
+- **Add a team member:** find their author records at [openalex.org](https://openalex.org) (check for more than one) and add the IDs under `authors`.
+- **Add a program:** copy an existing entry, give it a new `key`, and write at least one rule or DOI. It appears in the dashboard after the next refresh.
+
+### What the lists do not capture
+
+- Work that never names the program or Radial in its metadata and is absent from `dois`. The internal output logs are the remedy.
+- Third-party papers that reuse a program's data or tools. Those are uses of the output, and the rules leave them out on purpose.
+- Citation counts and funder data for datasets, software and very recent preprints are sparse in OpenAlex.
+
+### How the dashboard uses the lists
+
+The dashboard still writes `authorships.institutions.lineage:<key>` into its filters, as it does for institutions. Before a request is sent, `fetchJson()` replaces any such clause whose values are all program keys with `openalex:<work IDs>`. OpenAlex accepts at most 100 values in one filter, so a longer list is split into several requests and the answers are merged (`fetchWorksetParts()`). Real institution IDs pass through unchanged, so a group can mix both kinds of member.
+
+`selfInstitutions` lists the group's own OpenAlex institutions (Radial and Astera). The partner table and maps leave them out, so the collaborations view shows outside partners.
+
 ## Quick start
 
 1. Download or clone this repository.
-2. Open `config.js` and set `contactEmail` to an address you are happy to share with OpenAlex.
+2. Optional: open `config.js` and set `contactEmail` to an address you are happy to share with OpenAlex. It is empty in this copy.
 3. Serve the folder with any static web server. For example, with Python installed:
 
    ```bash
@@ -41,14 +118,17 @@ Counts and tables link through to the matching works on OpenAlex.
 
 4. Open <http://localhost:8000>.
 
-The dashboard is plain HTML and JavaScript, so it also works on static hosting such as GitHub Pages: publish the repository root and keep `config.js` next to `index.html`.
+The dashboard is plain HTML and JavaScript, so it also works on static hosting such as GitHub Pages: publish the repository root and keep `config.js`, `works.js` and `works.csv` next to `index.html`.
 
 ## Project files
 
 | File | What it contains |
 | --- | --- |
 | `index.html` | The whole dashboard: page styles, the HTML for every tab and pop-up, and all of the JavaScript |
-| `config.js` | Every setting you are expected to change (institutions, titles, email, optional API key and analytics) |
+| `config.js` | Display settings (titles, email, work types, optional API key and analytics). The member list is read from `works.js` |
+| `programs.json` | Program definitions used to build the work lists |
+| `scripts/refresh_works.py` | Rebuilds `works.js` and `works.csv` from `programs.json` |
+| `works.js`, `works.csv` | Generated work lists: one for the dashboard, one for review |
 | `README.md` | This guide |
 | `LICENSE` | MIT license |
 | `.gitignore` | Keeps backups, editor files and a local config copy out of the repository |
@@ -78,17 +158,20 @@ All settings live in [`config.js`](config.js). Everything in that file is sent t
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `title` | `"SEC Publication Dashboard"` | Page heading and browser-tab title |
-| `groupName` | `"SEC"` | Short name used in headings, e.g. "SEC Collaboration Heatmap" |
-| `allInstitutionsLabel` | `"All SEC Institutions"` | Label for the first dropdown option, which combines every institution |
-| `contactEmail` | `"you@example.org"` | Sent to OpenAlex as `mailto=` with each request. Leave empty to send none |
+| `title` | `"Radial Research Outputs"` | Page heading and browser-tab title |
+| `groupName` | `"Radial"` | Short name used in headings, e.g. "Radial Collaboration Heatmap" |
+| `allInstitutionsLabel` | `"All Radial programs"` | Label for the first dropdown option, which combines every member |
+| `memberNoun` | `"program"` | What a member is called in prompts ("Select a program"). Defaults to "institution" |
+| `contactEmail` | `""` | Sent to OpenAlex as `mailto=` with each request. Leave empty to send none |
 | `openAlexApiKey` | `""` | Optional OpenAlex API key (see [usage limits](#openalex-usage-limits)) |
 | `googleAnalyticsId` | `""` | Optional Google Analytics 4 ID such as `"G-XXXXXXXXXX"`. Empty means no analytics |
-| `minYear` | `2010` | Earliest year in the year dropdowns. The latest year is always the current year |
+| `minYear` | `2025` | Earliest year in the year dropdowns. The latest year is always the current year |
 | `sdgImage` | `""` | Optional image path for the top of the UN SDGs tab. Empty hides the image |
-| `institutions` | 16 SEC universities | The member institutions, in dropdown order |
+| `workTypes` | articles, preprints, datasets, software and more | OpenAlex work types counted everywhere. Also fills the type dropdown |
+| `selfInstitutions` | Radial and Astera, from `works.js` | The group's own OpenAlex institution IDs, left out of partner tables and maps |
+| `institutions` | the programs in `works.js` | The members, in dropdown order |
 
-Each entry in `institutions` looks like this:
+In this copy `institutions` is built from `works.js`, one entry per program. An entry can also be an ordinary OpenAlex institution, which looks like this:
 
 ```js
 { name: "University of Kentucky", id: "I143302722", color: "#0033a0" }
@@ -104,7 +187,7 @@ Data for an institution includes its OpenAlex "lineage", so works credited to it
 
 ### Use your own group of institutions
 
-Edit `config.js`: change `title`, `groupName` and `allInstitutionsLabel`, and replace the `institutions` list. Nothing in `index.html` needs to change. The dashboard works with any number of institutions, but very long lists make the heatmap and opportunity finder slower (they make one request per member).
+For a group defined by work lists, edit `programs.json` and run the refresh script (see [Radial setup](#radial-setup-programs-as-work-lists)). For a group of institutions, edit `config.js`: change `title`, `groupName` and `allInstitutionsLabel`, and replace the `institutions` list. Nothing in `index.html` needs to change. The dashboard works with any number of institutions, but very long lists make the heatmap and opportunity finder slower (they make one request per member).
 
 ### Add your logo
 
@@ -125,7 +208,7 @@ The `.logo` style limits it to 50 px wide; change `.logo { max-width: 50px; }` i
 
 ### Change which publication types are counted
 
-`ALLOWED_TYPES` near the top of the main script lists the OpenAlex work types the dashboard includes (articles, book chapters, books, reviews, reports and editorials). Add or remove types there, using OpenAlex type names such as `types/preprint` or `types/dissertation`. If you want users to be able to filter by a new type, also add an `<option>` to the `typeFilter` dropdown on the Overview tab.
+`workTypes` in `config.js` lists the OpenAlex work types the dashboard includes, using OpenAlex type names such as `preprint`, `dataset` or `software`. The type dropdown on the Overview tab is filled from the same list. If `workTypes` is missing, the dashboard counts articles, book chapters, books, reviews, reports and editorials. Radial programs release much of their work as preprints, datasets and software, so this copy counts those too.
 
 ### Change the filter dropdowns
 
@@ -247,7 +330,9 @@ Functions are listed in the order they appear in the main script.
 | --- | --- |
 | `CONFIG`, `INST_MAP`, `ALL_LABEL`, `INSTITUTIONS` | Settings from `config.js`; `INST_MAP` maps dropdown names to `{ id, color }` |
 | `MIN_YEAR`, `CURRENT_YEAR`, `MAILTO` | Year range limits and contact email |
-| `ALLOWED_TYPES` | OpenAlex work types included in every query |
+| `WORKSETS`, `isWorksetKey()` | Work lists from `works.js`, keyed by program key |
+| `SELF_INSTITUTIONS`, `NOUN`, `A_NOUN` | The group's own institution IDs and the member noun from `config.js` |
+| `WORK_TYPES`, `ALLOWED_TYPES` | OpenAlex work types included in every query |
 | `active` | The current filter values |
 | `nfmt`, `fmtInt`, `moneyUSD` | Number and currency formatting |
 | `esc` | Escapes text before it is inserted as HTML |
@@ -260,7 +345,11 @@ Functions are listed in the order they appear in the main script.
 
 | Name | What it does |
 | --- | --- |
-| `fetchJson(url, { cache })` | The single entry point for OpenAlex requests (see above) |
+| `fetchJson(url, { cache })` | The single entry point for OpenAlex requests (see above). Translates work-list members, then calls `fetchJsonRaw()` |
+| `fetchJsonRaw()` | Queue, retry and cache for one request |
+| `splitWorksetFilter()` | Splits a filter into its work IDs and the remaining conditions |
+| `fetchWorksetParts()` | Sends a list of more than 100 works as several requests and merges counts, groups and sorted pages |
+| `resolveOpenAlexLink()` | Rewrites links to openalex.org so they carry work IDs instead of program keys (first 100 works) |
 | `requestWithRetry()` | One request with timeout and retries |
 | `acquireSlot()`, `releaseSlot()` | Limit how many requests run at once and how quickly they start |
 | `showApiErrorBanner()`, `hideApiErrorBanner()` | Show or hide the yellow error banner |
@@ -365,7 +454,8 @@ Functions are listed in the order they appear in the main script.
 | Problem | Likely cause and fix |
 | --- | --- |
 | The browser downloads the page instead of showing it | The file isn't named `index.html` or isn't being served as HTML. Keep the name `index.html` and use a web server |
-| The page says "No institutions configured" | `config.js` is missing, has a syntax error, or `institutions` is empty. Open the browser's developer console to see the error |
+| The page says "No programs configured" | `works.js` or `config.js` is missing or has a syntax error. Run the refresh script, then open the browser's developer console to see the error |
+| A program shows zero works | Its rules matched nothing after `since`. Check `works.csv` and the script output, then add DOIs or author IDs |
 | Yellow "Some data couldn't be loaded" banner | OpenAlex refused or timed out on some requests, often because of the daily limit. Click **Retry**, wait, or add an API key |
 | Numbers look low for an institution | Check its OpenAlex ID, the year range and the filters. OpenAlex coverage also varies by field and year |
 | A new chart is blank or tiny | Give its container a fixed height; charts are set to fill their container |
@@ -386,7 +476,10 @@ For heavier use, get a free API key at <https://openalex.org/settings/api> (see 
 
 - All figures come from OpenAlex and inherit its coverage and metadata quality. Funder and APC data in particular are incomplete.
 - APC figures are estimates based on OpenAlex's `apc_paid` field (from OpenAPC and publisher list prices) for gold and hybrid OA works. Actual costs can differ because of read-and-publish agreements, waivers and other factors.
-- Counts use each institution's OpenAlex lineage, so works by affiliated units (for example, a university hospital) are included.
+- For institution members, counts use the institution's OpenAlex lineage, so works by affiliated units (for example, a university hospital) are included. For work-list members, counts cover the listed works only.
+- A work can belong to two programs. "All Radial programs" counts it once.
+- OpenAlex indexes new works with a delay of days to weeks, and classifies some preprints and Zenodo records as `article` or `other`.
+- With lists this small, the opportunity finder and APC estimates usually have little to show.
 
 ## Built with
 
