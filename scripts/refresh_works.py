@@ -151,6 +151,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=os.path.join(ROOT, "programs.json"))
     ap.add_argument("--check", action="store_true", help="report changes without writing files")
+    ap.add_argument("--allow-shrink", action="store_true",
+                    help="write even if a program loses more than half of its works (normally treated as an OpenAlex fault)")
     args = ap.parse_args()
 
     with open(args.config, encoding="utf-8") as f:
@@ -221,6 +223,8 @@ def main():
         rows.append(row_for(w, "", "unassigned", "matches the watchlist but no program rule"))
     if unassigned:
         print(f"Unassigned candidates to review in works.csv: {len(unassigned)}")
+        for w in sorted(unassigned.values(), key=lambda w: w.get("publication_date") or "", reverse=True)[:25]:
+            print(f"  ? {w.get('publication_date') or ''}  {(w.get('title') or '(no title)')[:110]}  {w.get('doi') or w.get('id')}")
 
     # Compare with the current works.js so a scheduled run can report what moved
     js_path, csv_path = os.path.join(ROOT, "works.js"), os.path.join(ROOT, "works.csv")
@@ -232,18 +236,24 @@ def main():
                 old = {p["key"]: set(p.get("works") or []) for p in json.loads(m.group(1)).get("programs", [])}
             except ValueError:
                 old = {}
-    changed = False
+    changed, shrunk = False, []
     for p in programs_out:
         before, after = old.get(p["key"], set()), set(p["works"])
         if before != after:
             changed = True
             print(f"  {p['name']}: +{len(after - before)} / -{len(before - after)} since the last run")
+        if len(before) >= 4 and len(after) < len(before) / 2:
+            shrunk.append(p["name"])
     if not changed and old:
         print("No change in any program's work list.")
 
     print(f"({api.requests} OpenAlex requests)")
     if args.check:
         return
+    if shrunk and not args.allow_shrink:
+        # A scheduled run commits whatever is written, so refuse a result that looks like a fault.
+        raise SystemExit(f"Not writing: {', '.join(shrunk)} lost more than half of its works. "
+                         "If that is intended, run again with --allow-shrink.")
 
     payload = {
         "generated": datetime.date.today().isoformat(),

@@ -1,0 +1,54 @@
+name: Refresh work lists
+
+# Rebuilds works.js and works.csv from programs.json once a week and commits the result,
+# so new publications reach the dashboard without anyone running the script by hand.
+# Scheduled runs only happen from the repository's default branch.
+
+on:
+  schedule:
+    - cron: "23 14 * * 1"   # Mondays, 14:23 UTC
+  workflow_dispatch:         # "Run workflow" button on the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-works
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rebuild the work lists from OpenAlex
+        env:
+          # Both are optional. Set them under Settings > Secrets and variables > Actions.
+          OPENALEX_MAILTO: ${{ vars.OPENALEX_MAILTO }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+        run: |
+          set -o pipefail
+          {
+            echo "### Work list refresh"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/refresh_works.py | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit the updated lists
+        run: |
+          if git diff --quiet -- works.js works.csv; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add works.js works.csv
+          git commit -m "Refresh work lists from OpenAlex"
+          git push

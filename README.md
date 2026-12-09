@@ -85,6 +85,16 @@ python3 scripts/refresh_works.py
 
 The script prints what was added or removed per program and rewrites `works.js` and `works.csv`. Use `--check` to see the changes without writing. Commit both generated files. A run uses about a dozen OpenAlex requests. Set `OPENALEX_MAILTO` or `OPENALEX_API_KEY` in the environment if you want them sent.
 
+### Weekly refresh on GitHub
+
+`.github/workflows/refresh-works.yml` runs the script every Monday and commits `works.js` and `works.csv` when they change. The run's summary on the Actions tab shows what was added or removed and lists any unassigned works. You can also start it by hand with **Run workflow**.
+
+- GitHub only runs scheduled workflows from the default branch, and in a fork they stay off until you enable them on the Actions tab.
+- Point GitHub Pages at the same branch, so the commits reach the site.
+- GitHub pauses scheduled workflows in a public repository after 60 days without activity. The Actions tab shows a notice with a button to turn them back on.
+- If a program would lose more than half of its works, the script stops without writing, because that usually means OpenAlex returned a faulty answer. Run it by hand with `--allow-shrink` if the drop is intended.
+- Optional: set the repository variable `OPENALEX_MAILTO` or the secret `OPENALEX_API_KEY` under Settings → Secrets and variables → Actions.
+
 The `watchlist` block in `programs.json` catches outputs the rules miss. It lists works that carry a Radial affiliation but belong to no program as `unassigned` in `works.csv`. For each one, either add its DOI or an author to a program, or add it to `ignore_works` with a reason.
 
 ### Common edits
@@ -129,6 +139,7 @@ The dashboard is plain HTML and JavaScript, so it also works on static hosting s
 | `programs.json` | Program definitions used to build the work lists |
 | `scripts/refresh_works.py` | Rebuilds `works.js` and `works.csv` from `programs.json` |
 | `works.js`, `works.csv` | Generated work lists: one for the dashboard, one for review |
+| `.github/workflows/refresh-works.yml` | Weekly GitHub Action that runs the refresh script and commits the result |
 | `README.md` | This guide |
 | `LICENSE` | MIT license |
 | `.gitignore` | Keeps backups, editor files and a local config copy out of the repository |
