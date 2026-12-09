@@ -65,11 +65,11 @@ class OpenAlex:
             time.sleep(1.5 * 2 ** attempt)
         raise SystemExit(f"OpenAlex request failed after retries: {last}\n  filter: {params.get('filter')}")
 
-    def works(self, flt):
+    def works(self, flt, select=SELECT):
         """Every work matching a filter (page= paging; cursor paging needs an API key)."""
         out, page = [], 1
         while True:
-            d = self.get({"filter": flt, "per-page": PER_PAGE, "page": page, "select": SELECT})
+            d = self.get({"filter": flt, "per-page": PER_PAGE, "page": page, "select": select})
             results = d.get("results") or []
             out.extend(results)
             total = (d.get("meta") or {}).get("count") or 0
@@ -116,6 +116,130 @@ def row_for(work, program, status, matched_by):
         "source": src,
         "matched_by": matched_by,
     }
+
+
+def newest_versions(works):
+    """Preprint servers register each revision as a separate work. Keep the newest record
+    per (title, type) so one paper is not counted two or three times.
+    works: {work id: work}. Returns (ids to keep, newest first; ids of older versions)."""
+    groups = {}
+    for wid, work in works.items():
+        title = norm_title(work.get("title"))
+        groups.setdefault((title, work.get("type")) if title else (wid, None), []).append(wid)
+    date_of = lambda w: (works[w].get("publication_date") or "", w)
+    keep, older = [], []
+    for wids in groups.values():
+        wids.sort(key=date_of, reverse=True)
+        keep.append(wids[0])
+        older.extend(wids[1:])
+    keep.sort(key=date_of, reverse=True)
+    return keep, older
+
+
+AUTO_COLORS = ["#475569", "#9D174D", "#3F6212", "#7C2D12", "#155E75", "#5B21B6", "#854D0E", "#1E3A8A"]
+
+
+def auto_detect(unassigned, watch, ignore_authors, taken_keys):
+    """Turn unassigned watchlist works into automatic entries, one per group of co-publishing authors.
+
+    A work qualifies only with evidence that the affiliation is this organization and not
+    another one of the same name: evidence text in an affiliation, an evidence institution,
+    or an evidence source. Works without evidence stay "unassigned" for a person to review.
+    Returns (program entries, {work id: (key, evidence)}).
+    """
+    cfg = watch.get("auto_add") or {}
+    if not cfg.get("enabled"):
+        return [], {}
+    aff_inst = set(cfg.get("affiliation_institutions") or [])
+    aff_text = [t.lower() for t in cfg.get("affiliation_text") or []]
+    ev_text = [t.lower() for t in cfg.get("evidence_text") or []]
+    ev_inst = set(cfg.get("evidence_institutions") or [])
+    ev_src = set(cfg.get("evidence_sources") or [])
+    label = cfg.get("label") or "(auto-detected)"
+    ignore_authors = set(ignore_authors)
+
+    def evidence(work):
+        src = short_id(((work.get("primary_location") or {}).get("source") or {}).get("id"))
+        if src and src in ev_src:
+            return "published on a listed source"
+        for a in work.get("authorships") or []:
+            if ev_inst & {short_id(i.get("id")) for i in a.get("institutions") or []}:
+                return "an author is linked to a listed institution"
+            for raw in a.get("raw_affiliation_strings") or []:
+                hit = next((t for t in ev_text if t in raw.lower()), None)
+                if hit:
+                    return f'an affiliation mentions "{hit}"'
+        return ""
+
+    def members(work):
+        """(author key, display name, position) for authors who carry the affiliation."""
+        out = []
+        for pos, a in enumerate(work.get("authorships") or []):
+            insts = {short_id(i.get("id")) for i in a.get("institutions") or []}
+            raws = " | ".join(a.get("raw_affiliation_strings") or []).lower()
+            if not (aff_inst & insts or any(t in raws for t in aff_text)):
+                continue
+            author = a.get("author") or {}
+            aid = short_id(author.get("id"))
+            name = (author.get("display_name") or a.get("raw_author_name") or "").strip()
+            if aid in ignore_authors or not (aid or name):
+                continue
+            out.append((aid or "name:" + norm_title(name), name, pos))
+        return out
+
+    qualified = {}   # work id -> (work, evidence, members)
+    for wid, work in unassigned.items():
+        ev, who = evidence(work), members(work)
+        if ev and who:
+            qualified[wid] = (work, ev, who)
+
+    # Group works that share an author (union-find over author keys)
+    parent = {}
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for _, _, who in qualified.values():
+        for k, _, _ in who[1:]:
+            parent[find(k)] = find(who[0][0])
+    groups = {}
+    for wid, (_, _, who) in qualified.items():
+        groups.setdefault(find(who[0][0]), []).append(wid)
+
+    entries, assigned = [], {}
+    ordered = sorted(groups.values(), key=lambda wids: min(qualified[w][0].get("publication_date") or "" for w in wids))
+    for wids in ordered:
+        names, counts = {}, {}
+        for w in wids:
+            for k, name, _ in qualified[w][2]:
+                names[k] = name
+                counts[k] = counts.get(k, 0) + 1
+        # Name the entry after the author on the most works; ties go to the later position
+        # on the newest work (the senior-author convention), then to the name.
+        newest = max(wids, key=lambda w: (qualified[w][0].get("publication_date") or "", w))
+        pos_newest = {k: pos for k, _, pos in qualified[newest][2]}
+        lead = max(names, key=lambda k: (counts[k], pos_newest.get(k, -1), names[k]))
+        key = "auto-" + (norm_title(names[lead]).replace(" ", "-") if lead.startswith("name:") else lead.lower())
+        while key in taken_keys:
+            key += "-x"
+        taken_keys.add(key)
+        keep, _older = newest_versions({w: qualified[w][0] for w in wids})
+        people = sorted(names.values(), key=lambda n: (-counts[next(k for k in names if names[k] == n)], n))
+        entries.append({
+            "key": key,
+            "name": f"{names[lead]}{' et al.' if len(names) > 1 else ''} {label}",
+            "color": AUTO_COLORS[len(entries) % len(AUTO_COLORS)],
+            "since": watch.get("since") or "",
+            "notes": "Added automatically from the affiliation on these works, which match no named program. "
+                     "Authors with the affiliation: " + ", ".join(people) + ".",
+            "works": keep,
+            "auto": True,
+        })
+        for w in wids:
+            assigned[w] = (key, qualified[w][1], w in keep)
+    return entries, assigned
 
 
 def collect_program(api, prog):
@@ -175,20 +299,9 @@ def main():
             else:
                 kept[wid] = (work, labels)
 
-        # Preprint servers register each revision as a separate work. Keep the newest
-        # record per (title, type) so one paper is not counted two or three times.
-        groups = {}
-        for wid, (work, labels) in kept.items():
-            title = norm_title(work.get("title"))
-            groups.setdefault((title, work.get("type")) if title else (wid, None), []).append(wid)
-        date_of = lambda w: (kept[w][0].get("publication_date") or "", w)
-        final = []
-        for wids in groups.values():
-            wids.sort(key=date_of, reverse=True)
-            final.append(wids[0])
-            for older in wids[1:]:
-                rows.append(row_for(kept[older][0], key, "duplicate version", "older record with the same title and type"))
-        final.sort(key=date_of, reverse=True)
+        final, older_versions = newest_versions({wid: work for wid, (work, labels) in kept.items()})
+        for older in older_versions:
+            rows.append(row_for(kept[older][0], key, "duplicate version", "older record with the same title and type"))
 
         for wid in final:
             work, labels = kept[wid]
@@ -215,12 +328,25 @@ def main():
         for group in chunks(ignore, MAX_OR_VALUES):
             if group:
                 flt += ",authorships.author.id:!" + "|".join(group)
-        for w in api.works(flt):
+        for w in api.works(flt, select=SELECT + ",authorships"):
             wid = short_id(w.get("id"))
             if wid not in assigned and wid not in ignore_works:
                 unassigned[wid] = w
+
+    # Unassigned works with evidence of the affiliation become automatic entries
+    auto_entries, auto_assigned = auto_detect(unassigned, watch, ignore, {p["key"] for p in programs_out})
+    for wid, (key, ev, kept_version) in auto_assigned.items():
+        w = unassigned.pop(wid)
+        if kept_version:
+            rows.append(row_for(w, key, "included", "auto-detected: carries the affiliation and " + ev))
+        else:
+            rows.append(row_for(w, key, "duplicate version", "older record with the same title and type"))
+    for entry in auto_entries:
+        programs_out.append(entry)
+        print(f"Auto-detected: {entry['name']}: {len(entry['works'])} works")
+
     for w in sorted(unassigned.values(), key=lambda w: w.get("publication_date") or "", reverse=True):
-        rows.append(row_for(w, "", "unassigned", "matches the watchlist but no program rule"))
+        rows.append(row_for(w, "", "unassigned", "matches the watchlist but no program rule, and lacks evidence for automatic addition"))
     if unassigned:
         print(f"Unassigned candidates to review in works.csv: {len(unassigned)}")
         for w in sorted(unassigned.values(), key=lambda w: w.get("publication_date") or "", reverse=True)[:25]:

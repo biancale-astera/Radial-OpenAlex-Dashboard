@@ -95,7 +95,20 @@ The script prints what was added or removed per program and rewrites `works.js` 
 - If a program would lose more than half of its works, the script stops without writing, because that usually means OpenAlex returned a faulty answer. Run it by hand with `--allow-shrink` if the drop is intended.
 - Optional: set the repository variable `OPENALEX_MAILTO` or the secret `OPENALEX_API_KEY` under Settings → Secrets and variables → Actions.
 
-The `watchlist` block in `programs.json` catches outputs the rules miss. It lists works that carry a Radial affiliation but belong to no program as `unassigned` in `works.csv`. For each one, either add its DOI or an author to a program, or add it to `ignore_works` with a reason.
+### Work that matches no program
+
+The `watchlist` block in `programs.json` catches outputs the program rules miss, such as the first paper from a new resident or lab. It looks for works that OpenAlex links to Radial's institution record, and Astera works whose affiliation text mentions Radial. What happens to a match depends on the evidence:
+
+| The work | Result |
+| --- | --- |
+| Carries a Radial affiliation, and an affiliation on the work mentions Astera or Emeryville, an author is linked to Astera, or the work is published on The Stacks | Added to the dashboard automatically as its own entry, named after the author on the most works, for example "Jane Doe (auto-detected)". Works that share a Radial-affiliated author go into the same entry |
+| Carries a bare "Radial" affiliation with none of that evidence | Listed as `unassigned` in `works.csv` and in the weekly run summary. Not shown on the dashboard |
+
+The evidence check exists because OpenAlex files an unrelated psychiatry clinic and other organizations named Radial under the same record. In December 2026 those accounted for 18 of the 24 works linked to it, and their affiliation text is often the single word "Radial", the same as on Radial's own Stacks reports.
+
+Automatic entries are rebuilt on every run and are not written to `programs.json`. To give one a proper name or fold it into a program, add its authors (and a rule, if the program has none that uses `{authors}`) to that program. The automatic entry disappears on the next run because its works now belong to the program. To drop an unrelated work, add its author to `ignore_authors` or the work to `ignore_works`. Set `auto_add.enabled` to `false` to turn automatic entries off.
+
+Two limits remain. A paper that lists only Astera, with no mention of Radial, matches nothing. A paper with a bare "Radial" affiliation outside The Stacks waits in `unassigned` until someone adds it.
 
 ### Common edits
 
